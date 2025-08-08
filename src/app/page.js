@@ -25,22 +25,21 @@ export default function Home() {
   const [user, setUser] = useState(null);
   const [loadingUser, setLoadingUser] = useState(true);
   const [services, setServices] = useState([]);
+  const [servicesLoading, setServicesLoading] = useState(true);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
-  const [price, setPrice] = useState(""); // string for input
+  const [price, setPrice] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
   const [searchKeyword, setSearchKeyword] = useState("");
   const [sortOrder, setSortOrder] = useState("desc");
   const [postingError, setPostingError] = useState("");
   const [username, setUsername] = useState("");
   const [editingServiceId, setEditingServiceId] = useState(null);
-  const [showPostModal, setShowPostModal] = useState(false);
-
-  const [darkMode, setDarkMode] = useState(false);
-
   const [currentPage, setCurrentPage] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
+  const [showPostModal, setShowPostModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     async function getSession() {
@@ -69,13 +68,8 @@ export default function Home() {
 
   useEffect(() => {
     fetchServices();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterCategory, searchKeyword, sortOrder, currentPage]);
-
-  // Sync dark mode with <html> class
-  useEffect(() => {
-    if (darkMode) document.documentElement.classList.add("dark");
-    else document.documentElement.classList.remove("dark");
-  }, [darkMode]);
 
   async function loadUsername(userId) {
     const { data, error } = await supabase
@@ -87,40 +81,61 @@ export default function Home() {
   }
 
   async function fetchServices() {
-    let baseQuery = supabase
+    setServicesLoading(true);
+
+    // Count query to get total items for pagination
+    let countQuery = supabase
       .from("services")
-      .select(`*, profiles!inner(username, avatar_url)`, { count: "exact" });
+      .select("*", { count: "exact", head: true });
 
     if (filterCategory) {
-      baseQuery = baseQuery.eq("category", filterCategory);
+      countQuery = countQuery.eq("category", filterCategory);
     }
 
     if (searchKeyword.trim()) {
-      baseQuery = baseQuery.or(
+      countQuery = countQuery.or(
         `title.ilike.%${searchKeyword.trim()}%,description.ilike.%${searchKeyword.trim()}%`
       );
     }
 
-    const { count, error: countError } = await baseQuery.range(0, 0);
+    const { count, error: countError } = await countQuery;
     if (countError) {
-      setTotalItems(0);
       console.error("Count error:", countError);
+      setTotalItems(0);
+      setServicesLoading(false);
       return;
     }
     setTotalItems(count || 0);
 
+    // Data query
+    let dataQuery = supabase
+      .from("services")
+      .select("*, profiles!inner(username, avatar_url)")
+      .order("created_at", { ascending: sortOrder === "asc" });
+
+    if (filterCategory) {
+      dataQuery = dataQuery.eq("category", filterCategory);
+    }
+
+    if (searchKeyword.trim()) {
+      dataQuery = dataQuery.or(
+        `title.ilike.%${searchKeyword.trim()}%,description.ilike.%${searchKeyword.trim()}%`
+      );
+    }
+
     const from = (currentPage - 1) * PAGE_SIZE;
     const to = from + PAGE_SIZE - 1;
 
-    const { data, error } = await baseQuery
-      .order("created_at", { ascending: sortOrder === "asc" })
-      .range(from, to);
+    const { data, error } = await dataQuery.range(from, to);
 
-    if (!error && data) setServices(data);
-    else {
-      setServices([]);
+    if (!error && data) {
+      setServices(data);
+    } else {
       console.error("Fetch services error:", error);
+      setServices([]);
     }
+
+    setServicesLoading(false);
   }
 
   async function handleSignOut() {
@@ -145,6 +160,10 @@ export default function Home() {
       return setPostingError("All fields are required.");
     if (!price || isNaN(price) || Number(price) < 0)
       return setPostingError("Please enter a valid non-negative price.");
+    if (!username)
+      return setPostingError("Your profile must have a username to post a service.");
+
+    setSubmitting(true);
     const { error } = await supabase.from("services").insert([
       {
         title,
@@ -152,15 +171,15 @@ export default function Home() {
         category,
         price: Number(price),
         user_id: user.id,
-        username,
+        username: username,
       },
     ]);
-    if (error) setPostingError("Failed to post service: " + error.message);
-    else {
-      setTitle("");
-      setDescription("");
-      setCategory("");
-      setPrice("");
+    setSubmitting(false);
+
+    if (error) {
+      setPostingError("Failed to post service: " + error.message);
+    } else {
+      resetForm();
       setCurrentPage(1);
       fetchServices();
       setShowPostModal(false);
@@ -193,20 +212,29 @@ export default function Home() {
       return setPostingError("All fields are required.");
     if (!price || isNaN(price) || Number(price) < 0)
       return setPostingError("Please enter a valid non-negative price.");
+
+    setSubmitting(true);
     const { error } = await supabase
       .from("services")
       .update({ title, description, category, price: Number(price) })
       .eq("id", editingServiceId)
       .eq("user_id", user.id);
+    setSubmitting(false);
+
     if (!error) {
-      setTitle("");
-      setDescription("");
-      setCategory("");
-      setPrice("");
-      setEditingServiceId(null);
+      resetForm();
       fetchServices();
       setShowPostModal(false);
     }
+  }
+
+  function resetForm() {
+    setTitle("");
+    setDescription("");
+    setCategory("");
+    setPrice("");
+    setPostingError("");
+    setEditingServiceId(null);
   }
 
   const totalPages = Math.ceil(totalItems / PAGE_SIZE);
@@ -224,63 +252,34 @@ export default function Home() {
 
   if (loadingUser)
     return (
-      <p className="text-center text-lg p-4 text-gray-800 bg-white dark:bg-gray-900 dark:text-gray-200 min-h-screen">
+      <p className="text-center text-lg p-4 text-gray-700 bg-white min-h-screen flex items-center justify-center font-medium">
         Loading...
       </p>
     );
 
   return (
-    <main className="min-h-screen bg-gray-50 dark:bg-gray-900 py-10 px-4 text-gray-900 dark:text-gray-100 transition-colors duration-300">
+    <main className="min-h-screen bg-gray-100 py-10 px-6 text-gray-900 font-sans">
       <div className="max-w-4xl mx-auto">
-        <header className="flex justify-between items-center mb-10">
-          <h1 className="text-4xl font-extrabold tracking-tight">
+        <header className="flex flex-col sm:flex-row justify-between items-center mb-10 gap-4">
+          <h1 className="text-3xl font-extrabold tracking-tight text-gray-900">
             Welcome{user ? `, ${username || user.email}` : " to Komšija"}
           </h1>
-          <nav className="space-x-3 flex items-center">
-            <button
-              onClick={() => setDarkMode((dm) => !dm)}
-              aria-label="Toggle Dark Mode"
-              className="mr-4 rounded-md border border-gray-400 dark:border-gray-600 p-2 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
-              title="Toggle Dark Mode"
-            >
-              {darkMode ? (
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-6 w-6 text-yellow-400"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M12 3v1m0 16v1m8.66-8.66h-1M4.34 12h-1m15.07 5.07l-.7-.7M6.34 6.34l-.7-.7m12.02 12.02l-.7-.7M6.34 17.66l-.7-.7M12 5a7 7 0 100 14 7 7 0 000-14z"
-                  />
-                </svg>
-              ) : (
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-6 w-6 text-gray-800"
-                  fill="currentColor"
-                  viewBox="0 0 24 24"
-                  stroke="none"
-                >
-                  <path d="M12 3c.132 0 .263.005.393.015a9 9 0 100 17.97 7 7 0 01-7-7 7 7 0 017-7z" />
-                </svg>
-              )}
-            </button>
+          <nav className="space-x-3 flex flex-wrap justify-center">
             {user ? (
               <>
                 <button
                   onClick={() => router.push("/profile")}
-                  className="rounded-md bg-blue-600 px-5 py-2 text-white font-semibold shadow-md hover:bg-blue-700 transition"
+                  className="rounded-md bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 font-medium shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                  aria-label="Go to profile"
+                  title="Go to Profile"
                 >
                   Profile
                 </button>
                 <button
                   onClick={handleSignOut}
-                  className="rounded-md bg-red-600 px-5 py-2 text-white font-semibold shadow-md hover:bg-red-700 transition"
+                  className="rounded-md bg-red-500 hover:bg-red-600 text-white px-5 py-2 font-medium shadow-sm focus:outline-none focus:ring-2 focus:ring-red-400 transition"
+                  aria-label="Sign out"
+                  title="Sign Out"
                 >
                   Sign Out
                 </button>
@@ -288,7 +287,9 @@ export default function Home() {
             ) : (
               <button
                 onClick={() => router.push("/login")}
-                className="rounded-md bg-blue-600 px-5 py-2 text-white font-semibold shadow-md hover:bg-blue-700 transition"
+                className="rounded-md bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 font-medium shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                aria-label="Sign in"
+                title="Sign In"
               >
                 Sign In
               </button>
@@ -296,50 +297,46 @@ export default function Home() {
           </nav>
         </header>
 
-        {user && !showPostModal && (
-          <div className="mb-12">
+        {user && !editingServiceId && (
+          <div className="mb-8 flex justify-end">
             <button
               onClick={() => {
+                resetForm();
                 setShowPostModal(true);
-                setEditingServiceId(null);
-                setTitle("");
-                setDescription("");
-                setCategory("");
-                setPrice("");
-                setPostingError("");
               }}
-              className="bg-green-600 hover:bg-green-700 text-white font-semibold px-6 py-3 rounded-md shadow transition"
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-6 py-3 rounded-lg shadow-md transition focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              aria-label="Create new service post"
+              title="Create Post"
             >
-              Create Post
+              + Create Post
             </button>
           </div>
         )}
 
-        {/* Modal for Create/Edit Service */}
-        {showPostModal && (
+        {/* POST SERVICE MODAL */}
+        {user && showPostModal && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-70 p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-40 px-4"
             role="dialog"
             aria-modal="true"
+            aria-labelledby="modal-title"
           >
-            <div className="bg-white dark:bg-gray-800 w-full max-w-3xl rounded-lg shadow-lg overflow-auto max-h-[90vh] p-8 relative">
+            <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl p-8 relative">
               <button
                 onClick={() => {
+                  resetForm();
                   setShowPostModal(false);
-                  setEditingServiceId(null);
-                  setTitle("");
-                  setDescription("");
-                  setCategory("");
-                  setPrice("");
-                  setPostingError("");
                 }}
+                className="absolute top-4 right-4 text-gray-600 hover:text-gray-900 text-3xl font-bold focus:outline-none"
                 aria-label="Close modal"
-                className="absolute top-4 right-4 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white text-2xl font-bold"
               >
                 &times;
               </button>
 
-              <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100 mb-6">
+              <h2
+                id="modal-title"
+                className="text-2xl font-semibold mb-6 text-gray-900"
+              >
                 {editingServiceId ? "Edit Service" : "Post a Service"}
               </h2>
 
@@ -348,45 +345,45 @@ export default function Home() {
                 className="space-y-6"
               >
                 <div>
-                  <label htmlFor="title" className="block mb-1 font-semibold">
+                  <label htmlFor="title" className="block font-semibold mb-2 text-gray-700">
                     Service Title
                   </label>
                   <input
                     id="title"
                     type="text"
-                    placeholder="Service Title"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    className="w-full border border-gray-300 dark:border-gray-600 rounded-md px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-gray-200"
                     required
+                    className="w-full border border-gray-300 rounded-lg px-5 py-3 text-gray-800 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                    placeholder="e.g. Lawn Mowing"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="description" className="block mb-1 font-semibold">
-                    Service Description
+                  <label htmlFor="description" className="block font-semibold mb-2 text-gray-700">
+                    Description
                   </label>
                   <textarea
                     id="description"
-                    placeholder="Service Description"
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    className="w-full border border-gray-300 dark:border-gray-600 rounded-md px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-gray-200"
-                    rows={4}
+                    rows={5}
                     required
+                    className="w-full border border-gray-300 rounded-lg px-5 py-3 text-gray-800 text-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500 transition resize-none"
+                    placeholder="Provide details about your service"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="category" className="block mb-1 font-semibold">
+                  <label htmlFor="category" className="block font-semibold mb-2 text-gray-700">
                     Category
                   </label>
                   <select
                     id="category"
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    className="w-full border border-gray-300 dark:border-gray-600 rounded-md px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-gray-200"
                     required
+                    className="w-full border border-gray-300 rounded-lg px-5 py-3 text-gray-800 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
                   >
                     <option value="">Select Category</option>
                     {CATEGORY_OPTIONS.map((option) => (
@@ -398,47 +395,49 @@ export default function Home() {
                 </div>
 
                 <div>
-                  <label htmlFor="price" className="block mb-1 font-semibold">
+                  <label htmlFor="price" className="block font-semibold mb-2 text-gray-700">
                     Price (MKD)
                   </label>
                   <input
                     id="price"
                     type="number"
-                    placeholder="50.00"
                     value={price}
                     onChange={(e) => setPrice(e.target.value)}
                     min="0"
                     step="0.01"
-                    className="w-full border border-gray-300 dark:border-gray-600 rounded-md px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-gray-200"
                     required
+                    className="w-full border border-gray-300 rounded-lg px-5 py-3 text-gray-800 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                    placeholder="e.g. 500"
                   />
                 </div>
 
                 {postingError && (
-                  <p className="text-red-600 font-semibold">{postingError}</p>
+                  <p className="text-red-600 font-semibold mt-1">{postingError}</p>
                 )}
 
-                <div className="flex space-x-4">
-                  <button
-                    type="submit"
-                    className="bg-green-600 hover:bg-green-700 text-white font-semibold px-6 py-3 rounded-md shadow transition"
-                  >
-                    {editingServiceId ? "Update" : "Post"}
-                  </button>
+                <div className="flex justify-end space-x-4 mt-6">
                   <button
                     type="button"
                     onClick={() => {
+                      resetForm();
                       setShowPostModal(false);
-                      setEditingServiceId(null);
-                      setTitle("");
-                      setDescription("");
-                      setCategory("");
-                      setPrice("");
-                      setPostingError("");
                     }}
-                    className="bg-gray-500 hover:bg-gray-600 text-white font-semibold px-6 py-3 rounded-md shadow transition"
+                    className="bg-gray-300 hover:bg-gray-400 text-gray-800 px-6 py-3 rounded-lg font-semibold focus:outline-none focus:ring-2 focus:ring-gray-400 transition"
+                    aria-label="Cancel posting"
+                    title="Cancel"
                   >
                     Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className={`bg-green-600 hover:bg-green-700 text-white px-8 py-3 rounded-lg font-semibold focus:outline-none focus:ring-2 focus:ring-green-500 transition ${
+                      submitting ? "opacity-60 cursor-not-allowed" : ""
+                    }`}
+                    aria-label={editingServiceId ? "Update service" : "Post service"}
+                    title={editingServiceId ? "Update" : "Post"}
+                  >
+                    {editingServiceId ? "Update" : "Post"}
                   </button>
                 </div>
               </form>
@@ -446,7 +445,8 @@ export default function Home() {
           </div>
         )}
 
-        <section className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        {/* FILTERS */}
+        <section className="mb-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="flex flex-wrap gap-3">
             <select
               value={filterCategory}
@@ -454,7 +454,9 @@ export default function Home() {
                 setFilterCategory(e.target.value);
                 setCurrentPage(1);
               }}
-              className="border border-gray-300 dark:border-gray-600 rounded-md px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-gray-200"
+              className="border border-gray-300 rounded-lg px-5 py-3 text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+              aria-label="Filter by category"
+              title="Filter by category"
             >
               <option value="">All Categories</option>
               {CATEGORY_OPTIONS.map((cat) => (
@@ -470,7 +472,9 @@ export default function Home() {
                 setSortOrder(e.target.value);
                 setCurrentPage(1);
               }}
-              className="border border-gray-300 dark:border-gray-600 rounded-md px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-gray-200"
+              className="border border-gray-300 rounded-lg px-5 py-3 text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+              aria-label="Sort order"
+              title="Sort order"
             >
               <option value="desc">Newest First</option>
               <option value="asc">Oldest First</option>
@@ -478,72 +482,99 @@ export default function Home() {
           </div>
 
           <input
-            type="text"
+            type="search"
             placeholder="Search by keyword..."
             value={searchKeyword}
             onChange={(e) => {
               setSearchKeyword(e.target.value);
               setCurrentPage(1);
             }}
-            className="border border-gray-300 dark:border-gray-600 rounded-md px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-gray-200 w-full sm:w-64"
+            className="border border-gray-300 rounded-lg px-5 py-3 w-full sm:w-64 text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+            aria-label="Search services"
+            title="Search services"
           />
         </section>
 
+        {/* SERVICES LIST */}
         <section>
-          {services.length === 0 ? (
-            <p className="text-gray-600 dark:text-gray-400 text-center">No services found.</p>
+          {servicesLoading ? (
+            <p className="text-gray-600 text-center py-20 text-lg font-medium">
+              Loading services...
+            </p>
+          ) : services.length === 0 ? (
+            <p className="text-gray-600 text-center py-20 text-lg font-medium">
+              No services found.
+            </p>
           ) : (
-            <ul className="space-y-6">
+            <ul className="space-y-8">
               {services.map((service) => (
                 <li
                   key={service.id}
-                  className="bg-white dark:bg-gray-800 shadow-md rounded-lg p-6 flex flex-col sm:flex-row sm:justify-between sm:items-start space-y-4 sm:space-y-0"
+                  className="bg-white rounded-xl shadow-md p-6 sm:p-8 flex flex-col sm:flex-row justify-between hover:shadow-lg transition-shadow group"
                 >
-                  <div className="flex flex-col flex-1 space-y-2">
-                    <h3 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+                  <div className="flex-1 space-y-4">
+                    <h3 className="text-2xl font-semibold text-gray-900 leading-snug">
                       {service.title}
                     </h3>
-                    <p className="text-gray-800 dark:text-gray-300">{service.description}</p>
-                    <p className="text-sm italic text-gray-500 dark:text-gray-400">
-                      Category: {service.category}
+                    <p className="text-gray-800 text-lg leading-relaxed whitespace-pre-line">
+                      {service.description}
                     </p>
-                    <p className="text-sm font-semibold text-gray-700 dark:text-gray-200">
-                      Price: {service.price?.toFixed(2) ?? "0.00"} MKD
-                    </p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500">
-                      Posted on: {formatDate(service.created_at)}
-                    </p>
-                    <div className="flex items-center space-x-3 mt-2">
+                    <div className="flex flex-wrap gap-6 text-sm text-gray-500 italic font-medium">
+                      <span>Category: {service.category}</span>
+                      <span>Price: {service.price?.toFixed(2) ?? "0.00"} MKD</span>
+                      <span>Posted on: {formatDate(service.created_at)}</span>
+                    </div>
+
+                    <div className="flex items-center space-x-3 mt-4">
                       {service.profiles?.avatar_url ? (
                         <img
                           src={service.profiles.avatar_url}
                           alt={`${service.profiles.username || "User"}'s avatar`}
-                          className="w-10 h-10 rounded-full object-cover border border-gray-300 dark:border-gray-600"
+                          onError={(e) => (e.currentTarget.src = "/default-avatar.png")}
+                          className="w-10 h-10 rounded-full object-cover border border-gray-300 shadow-sm"
+                          loading="lazy"
                         />
                       ) : (
-                        <div
-                          title="No avatar"
-                          className="w-10 h-10 rounded-full bg-gray-300 dark:bg-gray-600 flex items-center justify-center text-xs text-gray-600 dark:text-gray-400 border border-gray-300 dark:border-gray-600"
-                        >
+                        <div className="w-10 h-10 rounded-full bg-gray-300 flex items-center justify-center text-sm text-gray-600 border border-gray-300 shadow-sm select-none">
                           ?
                         </div>
                       )}
-                      <span className="text-sm text-gray-600 dark:text-gray-400">
+                      <span className="text-gray-700 font-semibold flex items-center gap-2 select-text">
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          className="h-4 w-4 text-indigo-500"
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                          aria-hidden="true"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M5.121 17.804A4.992 4.992 0 0112 15a4.992 4.992 0 016.879 2.804M15 11a3 3 0 11-6 0 3 3 0 016 0z"
+                          />
+                        </svg>
                         Posted by: {service.profiles?.username || "Unknown"}
                       </span>
                     </div>
                   </div>
+
                   {user?.id === service.user_id && (
-                    <div className="flex flex-col space-y-2 sm:space-y-4 sm:ml-6">
+                    <div className="flex sm:flex-col gap-3 sm:gap-4 sm:ml-10 mt-6 sm:mt-0">
                       <button
                         onClick={() => startEditService(service)}
-                        className="bg-yellow-500 hover:bg-yellow-600 text-white rounded-md px-4 py-2 shadow transition"
+                        className="bg-indigo-100 text-indigo-700 hover:bg-indigo-200 rounded-lg px-5 py-2 font-semibold shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 transition"
+                        aria-label={`Edit service: ${service.title}`}
+                        title="Edit Service"
                       >
                         Edit
                       </button>
                       <button
                         onClick={() => handleDeleteService(service.id)}
-                        className="bg-red-600 hover:bg-red-700 text-white rounded-md px-4 py-2 shadow transition"
+                        className="bg-red-100 text-red-700 hover:bg-red-200 rounded-lg px-5 py-2 font-semibold shadow-sm focus:outline-none focus:ring-2 focus:ring-red-400 transition"
+                        aria-label={`Delete service: ${service.title}`}
+                        title="Delete Service"
                       >
                         Delete
                       </button>
@@ -555,42 +586,50 @@ export default function Home() {
           )}
         </section>
 
+        {/* PAGINATION */}
         {totalPages > 1 && (
           <nav
-            className="flex justify-center mt-8 space-x-2"
-            aria-label="Pagination"
+            className="flex justify-center mt-12 space-x-3"
+            aria-label="Pagination Navigation"
           >
             <button
               onClick={() => goToPage(currentPage - 1)}
               disabled={currentPage === 1}
-              className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md disabled:opacity-50 hover:bg-gray-100 dark:hover:bg-gray-700 transition"
+              className="px-5 py-2 border border-gray-300 rounded-lg disabled:opacity-40 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+              aria-disabled={currentPage === 1}
+              aria-label="Previous page"
+              title="Previous Page"
             >
-              Previous
+              &larr; Prev
             </button>
-
             {[...Array(totalPages)].map((_, i) => {
               const page = i + 1;
               return (
                 <button
                   key={page}
                   onClick={() => goToPage(page)}
-                  className={`px-4 py-2 border rounded-md transition ${
+                  aria-current={page === currentPage ? "page" : undefined}
+                  className={`px-5 py-2 border rounded-lg transition focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                     page === currentPage
-                      ? "bg-blue-600 text-white border-blue-600"
-                      : "border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"
+                      ? "bg-indigo-600 text-white border-indigo-600"
+                      : "border-gray-300 hover:bg-gray-200"
                   }`}
+                  aria-label={`Go to page ${page}`}
+                  title={`Page ${page}`}
                 >
                   {page}
                 </button>
               );
             })}
-
             <button
               onClick={() => goToPage(currentPage + 1)}
               disabled={currentPage === totalPages}
-              className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md disabled:opacity-50 hover:bg-gray-100 dark:hover:bg-gray-700 transition"
+              className="px-5 py-2 border border-gray-300 rounded-lg disabled:opacity-40 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+              aria-disabled={currentPage === totalPages}
+              aria-label="Next page"
+              title="Next Page"
             >
-              Next
+              Next &rarr;
             </button>
           </nav>
         )}
